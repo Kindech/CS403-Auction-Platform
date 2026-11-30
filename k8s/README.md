@@ -231,6 +231,31 @@ kubectl apply -k k8s
 kubectl -n auction rollout restart deploy/api-server deploy/bid-worker
 ```
 
+**ถ้า TC-16 FAIL ที่ข้อ `6 partitions ... (3)` และ `key hash says ...`:** แปลว่า topic `bid-requests` มีแค่ 1
+partition เคสนี้เกิดตอน deploy ครั้งแรก ถ้า api-server หรือ bid-worker แตะ topic ก่อน Job `kafka-init` Kafka
+จะสร้าง topic ให้เองแบบ 1 partition แล้ว `kafka-init` ก็ข้ามไปเพราะเห็นว่ามี topic อยู่แล้ว (ใน compose ไม่เกิด
+เพราะ backend รอ kafka-init จบก่อนเริ่ม)
+
+ตอนนี้แก้แล้ว 2 ชั้น:
+- Kafka ตั้ง `KAFKA_NUM_PARTITIONS=6` ไว้ topic ที่สร้างเองจึงได้ 6 partition ด้วย
+- `kafka-init` เช็คจำนวน partition แล้วขยายเป็น 6 ถ้ามีน้อยกว่า
+
+เครื่องที่เคย deploy ไว้ก่อนแก้ ให้รัน `setup.ps1` อีกรอบ สคริปต์จะลบ Job เก่า, apply, ขยาย topic, restart
+api-server กับ bid-worker แล้วเช็คว่าได้ 6 ให้ บรรทัดที่ต้องเห็นคือ `OK  topic bid-requests has 6 partitions`
+ถ้าใช้ `kubectl` เอง ต้องลบ Job ก่อน apply เพราะแก้ template ของ Job ที่รันจบแล้วไม่ได้ (`field is immutable`):
+```bash
+kubectl -n auction delete job kafka-init
+```
+```bash
+kubectl apply -k k8s
+```
+แล้วดูจำนวน partition (ต้องได้ `PartitionCount: 6`):
+```bash
+kubectl -n auction exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic bid-requests
+```
+ถ้า log ของ Job (`kubectl -n auction logs job/kafka-init`) มีบรรทัด `grew bid-requests from 1 to 6` ให้
+restart api-server กับ bid-worker ตามคำสั่งด้านบน จากนั้นรัน TC-16 ใหม่ ต้องขึ้น `(3,3,3,3,3,3)` และ `PASS: TC-16`
+
 **ลบทั้งหมด** (รวมข้อมูลใน PVC):
 ```bash
 kubectl delete namespace auction

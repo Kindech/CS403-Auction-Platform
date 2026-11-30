@@ -169,6 +169,10 @@ if ($Reset) {
     Warn "-Reset: deleting namespace $ns and ALL its data ..."
     kubectl delete namespace $ns --ignore-not-found --wait=true
 }
+# A Job's pod template can't be changed in place, so an old finished
+# kafka-init would make apply fail after kafka.yaml changes. It is idempotent:
+# delete it and let apply run it again.
+kubectl -n $ns delete job kafka-init --ignore-not-found | Out-Null
 Run @("kubectl", "apply", "-k", "k8s")
 # the tag stays :dev, so pods already running would keep the old image
 if ($rebuilt.Count -gt 0 -and -not $Reset) {
@@ -190,7 +194,20 @@ foreach ($w in $waits) {
 }
 kubectl -n $ns wait --for=condition=complete job/kafka-init --timeout=300s | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "job/kafka-init did not finish" "kubectl -n $ns logs job/kafka-init" }
-Ok "job/kafka-init completed (topic bid-requests created)"
+Ok "job/kafka-init completed"
+# bids are keyed by item onto 6 partitions (TC-16 checks this). kafka-init
+# grows a topic that was auto-created with fewer; if it did, restart the
+# producer and consumer so they use all 6 right away.
+$initLog = kubectl -n $ns logs job/kafka-init 2>$null
+if ($initLog -match "grew bid-requests") {
+    kubectl -n $ns rollout restart deployment/api-server deployment/bid-worker | Out-Null
+    kubectl -n $ns rollout status deployment/api-server --timeout=300s | Out-Null
+    kubectl -n $ns rollout status deployment/bid-worker --timeout=300s | Out-Null
+    Warn "bid-requests had fewer than 6 partitions - grown to 6, api-server and bid-worker restarted"
+}
+$parts = (kubectl -n $ns exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic bid-requests 2>$null | Select-String "PartitionCount:\s*(\d+)").Matches.Groups[1].Value
+if ($parts -ne "6") { Fail "bid-requests has '$parts' partitions, expected 6" "kubectl -n $ns logs job/kafka-init" }
+Ok "topic bid-requests has 6 partitions"
 
 # ---------------------------------------------------------------- 8. smoke test
 Step 8 "Smoke test"

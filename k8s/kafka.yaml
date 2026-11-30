@@ -92,6 +92,12 @@ spec:
             # Every topic, including consumer offsets, on all 3 brokers; a
             # write needs 2 of them.
             - { name: KAFKA_DEFAULT_REPLICATION_FACTOR, value: "3" }
+            # Unlike compose, nothing here makes api-server/bid-worker wait for
+            # kafka-init. If either asks for bid-requests first, the broker
+            # auto-creates it - with 1 partition by default, after which
+            # kafka-init's --if-not-exists does nothing (seen on a fresh deploy:
+            # TC-16 failed on "6 partitions"). Auto-created topics get 6 too.
+            - { name: KAFKA_NUM_PARTITIONS, value: "6" }
             - { name: KAFKA_MIN_INSYNC_REPLICAS, value: "2" }
             - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "3" }
             - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "3" }
@@ -146,7 +152,9 @@ spec:
 ---
 # Same as compose's kafka-init: 6 partitions keyed by item_id, here on all 3
 # brokers. Retries until the cluster is reachable; --if-not-exists makes
-# re-applying harmless.
+# re-applying harmless. If the topic already exists with fewer partitions
+# (auto-created before this job ran, see KAFKA_NUM_PARTITIONS above), it is
+# grown to 6 - safe at deploy time, before any bid has been keyed to it.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -160,17 +168,18 @@ spec:
       containers:
         - name: create-topic
           image: apache/kafka:3.7.1
+          env:
+            - { name: TOPIC, value: bid-requests }
           command:
-            - /opt/kafka/bin/kafka-topics.sh
-            - --create
-            - --if-not-exists
-            - --topic
-            - bid-requests
-            - --partitions
-            - "6"
-            - --replication-factor
-            - "3"
-            - --config
-            - min.insync.replicas=2
-            - --bootstrap-server
-            - kafka:9092
+            - sh
+            - -ec
+            - |
+              T=/opt/kafka/bin/kafka-topics.sh
+              $T --bootstrap-server kafka:9092 --create --if-not-exists --topic "$TOPIC" \
+                --partitions 6 --replication-factor 3 --config min.insync.replicas=2
+              n=$($T --bootstrap-server kafka:9092 --describe --topic "$TOPIC" | sed -n 's/.*PartitionCount: *\([0-9]*\).*/\1/p' | head -n 1)
+              echo "$TOPIC has $n partitions"
+              if [ "$n" -lt 6 ]; then
+                $T --bootstrap-server kafka:9092 --alter --topic "$TOPIC" --partitions 6
+                echo "grew $TOPIC from $n to 6 partitions"
+              fi
