@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Bid } from "../types";
 import { formatMoney } from "../lib/format";
-import { bidderOf, filterAndSortBids, formatPct, type BidSort, type BidStats } from "../lib/bidStats";
+import { bidderOf, sortAcceptedBids, formatPct, type BidSort, type BidStats } from "../lib/bidStats";
 
 export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString("th-TH", {
@@ -70,7 +70,7 @@ const SORT_LABELS: Record<BidSort, string> = {
 };
 
 // Accepted bids ranked by amount (rank 1 = the leading / winning bid), with
-// a name search and a sort choice. leaderId gets the "สูงสุด"/"ชนะ" badge.
+// a sort choice. leaderId gets the "สูงสุด"/"ชนะ" badge.
 export function BidHistoryTable({
   bids,
   leaderId,
@@ -80,27 +80,19 @@ export function BidHistoryTable({
   leaderId: string | null;
   leaderLabel?: string;
 }) {
-  const [query, setQuery] = useState("");
   const [sort, setSort] = useState<BidSort>("amount_desc");
 
   // rank by amount regardless of how the table is currently sorted
   const rankOf = useMemo(() => {
     const m = new Map<string, number>();
-    filterAndSortBids(bids, "", "amount_desc").forEach((b, i) => m.set(b.id, i + 1));
+    sortAcceptedBids(bids, "amount_desc").forEach((b, i) => m.set(b.id, i + 1));
     return m;
   }, [bids]);
-  const rows = useMemo(() => filterAndSortBids(bids, query, sort), [bids, query, sort]);
+  const rows = useMemo(() => sortAcceptedBids(bids, sort), [bids, sort]);
 
   return (
     <div className="rounded-xl border border-slate-100 bg-white shadow-card overflow-hidden">
-      <div className="flex flex-col sm:flex-row gap-2 p-3 border-b border-slate-100">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="ค้นหาชื่อผู้ประมูล"
-          className="flex-1 rounded-md bg-cream border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/40"
-        />
+      <div className="flex justify-end p-3 border-b border-slate-100">
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value as BidSort)}
@@ -150,7 +142,7 @@ export function BidHistoryTable({
             {rows.length === 0 && (
               <tr>
                 <td colSpan={4} className="px-4 py-8 text-center text-ink-muted">
-                  {query ? "ไม่พบผู้ประมูลที่ค้นหา" : "ยังไม่มีการเสนอราคา"}
+                  ยังไม่มีการเสนอราคา
                 </td>
               </tr>
             )}
@@ -163,7 +155,7 @@ export function BidHistoryTable({
 
 // Newest accepted bids as they arrive over the WebSocket.
 export function LiveBidFeed({ bids, nowMs, connected }: { bids: Bid[]; nowMs: number; connected: boolean }) {
-  const recent = useMemo(() => filterAndSortBids(bids, "", "time_desc").slice(0, 12), [bids]);
+  const recent = useMemo(() => sortAcceptedBids(bids, "time_desc").slice(0, 12), [bids]);
   return (
     <div className="rounded-xl border border-slate-100 bg-white shadow-card overflow-hidden h-fit">
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bid } from "../types";
-import { computeBidStats, filterAndSortBids, formatPct } from "./bidStats";
+import { computeBidStats, sortAcceptedBids, formatPct } from "./bidStats";
 
 const bid = (id: string, key: string, name: string, amount: number, t: number, status: Bid["status"] = "accepted"): Bid => ({
   id,
@@ -28,16 +28,12 @@ describe("computeBidStats", () => {
   });
 });
 
-describe("filterAndSortBids", () => {
+describe("sortAcceptedBids", () => {
   it("drops rejected bids and sorts by amount, highest first", () => {
-    expect(filterAndSortBids(bids, "", "amount_desc").map((b) => b.id)).toEqual(["3", "2", "1"]);
+    expect(sortAcceptedBids(bids, "amount_desc").map((b) => b.id)).toEqual(["3", "2", "1"]);
   });
   it("sorts by time", () => {
-    expect(filterAndSortBids(bids, "", "time_asc").map((b) => b.id)).toEqual(["1", "2", "3"]);
-  });
-  it("searches the shown name, case-insensitively", () => {
-    expect(filterAndSortBids(bids, "s***", "amount_desc")).toEqual([]);
-    expect(filterAndSortBids(bids, "b*", "amount_desc")).toHaveLength(3);
+    expect(sortAcceptedBids(bids, "time_asc").map((b) => b.id)).toEqual(["1", "2", "3"]);
   });
 });
 

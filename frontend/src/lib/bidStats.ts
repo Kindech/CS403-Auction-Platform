@@ -24,10 +24,9 @@ export function computeBidStats(bids: Bid[], startingPrice: number): BidStats {
 
 export type BidSort = "amount_desc" | "amount_asc" | "time_desc" | "time_asc";
 
-// Accepted bids for the history table: filtered by bidder name, sorted.
-export function filterAndSortBids(bids: Bid[], query: string, sort: BidSort): Bid[] {
-  const q = query.trim().toLowerCase();
-  const rows = bids.filter((b) => b.status === "accepted" && (!q || (b.user_name ?? "").toLowerCase().includes(q)));
+// Accepted bids for the history table, sorted.
+export function sortAcceptedBids(bids: Bid[], sort: BidSort): Bid[] {
+  const rows = bids.filter((b) => b.status === "accepted");
   const time = (b: Bid) => new Date(b.created_at).getTime();
   const cmp: Record<BidSort, (a: Bid, b: Bid) => number> = {
     amount_desc: (a, b) => b.amount - a.amount || time(b) - time(a),
