@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/minio/minio-go/v7"
@@ -94,6 +95,15 @@ func DetectType(data []byte) string {
 		return ct
 	}
 	return ""
+}
+
+// Delete removes a photo this store saved, given the URL path Put returned.
+// Anything else (an external http(s) URL) is not ours and is left alone.
+func (s *Store) Delete(ctx context.Context, url string) error {
+	if !strings.HasPrefix(url, PublicPrefix+"items/") || strings.Contains(url, "..") {
+		return nil
+	}
+	return s.client.RemoveObject(ctx, s.bucket, strings.TrimPrefix(url, PublicPrefix), minio.RemoveObjectOptions{})
 }
 
 // Put stores one photo under a random name and returns its public URL path.

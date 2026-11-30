@@ -44,6 +44,8 @@ func (s *Server) Router() http.Handler {
 		r.Get("/items/{id}", s.handleGetItem)
 		r.Get("/items/{id}/bids", s.handleItemBids)
 		r.Post("/items", s.requireAuth(s.handleCreateItem))
+		r.Put("/items/{id}", s.requireAuth(s.handleUpdateItem))
+		r.Delete("/items/{id}", s.requireAuth(s.handleDeleteItem))
 		r.Post("/uploads/images", s.requireAuth(s.handleUploadImage))
 	})
 

@@ -191,6 +191,127 @@ func GetItem(ctx context.Context, pool *pgxpool.Pool, id string) (models.Item, e
 	return it, err
 }
 
+var (
+	// ErrNotOwner: the item exists but belongs to another seller.
+	ErrNotOwner = errors.New("not the item's seller")
+	// ErrNotUpcoming: the item has started (or ends) - it can't be edited any more.
+	ErrNotUpcoming = errors.New("item is no longer upcoming")
+	// ErrHasBids: someone has bid on the item, so deleting it would erase their bids.
+	ErrHasBids = errors.New("item has bids")
+)
+
+// classifyItemMiss explains why a conditional write on an item matched no row.
+func classifyItemMiss(ctx context.Context, q pgx.Tx, id, sellerID string) error {
+	var owner string
+	err := q.QueryRow(ctx, `SELECT seller_id FROM items WHERE id = $1`, id).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if owner != sellerID {
+		return ErrNotOwner
+	}
+	return ErrNotUpcoming
+}
+
+// UpdateUpcomingItem replaces an item's details, but only while it is still
+// upcoming. The WHERE clause checks "upcoming and not yet due" in the same
+// statement as the write, so it can't race bid-worker's ActivateDueItems
+// (which needs start_time <= now()): an item is either edited before it
+// starts, or starts and is refused - never live with half-edited terms.
+// Returns the photo URLs the item had before, for cleanup.
+func UpdateUpcomingItem(ctx context.Context, pool *pgxpool.Pool, it models.Item) (oldImages []string, err error) {
+	if !models.IsUUID(it.ID) {
+		return nil, ErrNotFound
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	// old.image_urls is the row as it was before this UPDATE. (Referencing a
+	// CTE only from RETURNING returns NULL here - checked on Postgres 16.)
+	err = tx.QueryRow(ctx, `
+		UPDATE items SET title = $3, description = $4, image_url = $5, image_urls = $6,
+			starting_price = $7, bid_increment = $8, start_time = $9, end_time = $10
+		FROM (SELECT image_urls FROM items WHERE id = $1 FOR UPDATE) AS old
+		WHERE items.id = $1 AND items.seller_id = $2 AND items.status = 'upcoming' AND items.start_time > now()
+		RETURNING old.image_urls`,
+		it.ID, it.SellerID, it.Title, it.Description, it.ImageURL, it.ImageURLs,
+		it.StartingPrice, it.BidIncrement, it.StartTime, it.EndTime,
+	).Scan(&oldImages)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, classifyItemMiss(ctx, tx, it.ID, it.SellerID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return oldImages, tx.Commit(ctx)
+}
+
+// DeleteItemWithoutBids deletes a seller's own item if nobody has bid on it.
+// FOR UPDATE holds the row while checking for bids: a bids insert needs a
+// KEY SHARE lock on its item (the foreign key), so bid-worker can't record a
+// bid in between - it waits, then fails on the missing item and records
+// the bid as dropped (the TC-14 path). Returns the item's status and photos.
+func DeleteItemWithoutBids(ctx context.Context, pool *pgxpool.Pool, id, sellerID string) (status models.ItemStatus, images []string, err error) {
+	if !models.IsUUID(id) {
+		return "", nil, ErrNotFound
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback(ctx)
+	var owner string
+	err = tx.QueryRow(ctx, `SELECT seller_id, status, image_urls FROM items WHERE id = $1 FOR UPDATE`, id).Scan(&owner, &status, &images)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, ErrNotFound
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if owner != sellerID {
+		return "", nil, ErrNotOwner
+	}
+	var hasBids bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bids WHERE item_id = $1)`, id).Scan(&hasBids); err != nil {
+		return "", nil, err
+	}
+	if hasBids {
+		return "", nil, ErrHasBids
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM items WHERE id = $1`, id); err != nil {
+		return "", nil, err
+	}
+	return status, images, tx.Commit(ctx)
+}
+
+// ImagesInUse returns which of urls some item still shows (a URL can be
+// pasted into more than one item), so only unused photos get deleted.
+func ImagesInUse(ctx context.Context, pool *pgxpool.Pool, urls []string) (map[string]bool, error) {
+	used := map[string]bool{}
+	if len(urls) == 0 {
+		return used, nil
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT DISTINCT u FROM items, unnest(image_urls) AS u WHERE u = ANY($1)`, urls)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		used[u] = true
+	}
+	return used, rows.Err()
+}
+
 func ActivateDueItems(ctx context.Context, pool *pgxpool.Pool) ([]models.Item, error) {
 	rows, err := pool.Query(ctx, `
 		UPDATE items SET status = 'live'
