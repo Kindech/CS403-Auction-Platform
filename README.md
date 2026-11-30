@@ -665,6 +665,13 @@ Deployment ที่ **HorizontalPodAutoscaler เพิ่ม/ลด pod เอ
 kubectl apply -k k8s
 ```
 
+**ตั้งค่าทั้งระบบจาก 0 ในคำสั่งเดียว** (เช่นบนคอมที่ยืมมา) มีสคริปต์ที่เช็คเครื่อง เปิด Docker build image
+ติดตั้ง metrics-server deploy รอจนทุก pod พร้อม แล้ว smoke test ให้ รันซ้ำได้ ตัวเลือกและวิธีทดสอบอยู่ใน
+[`k8s/README.md`](k8s/README.md#แบบคำสั่งเดียว-k8ssetupps1):
+```powershell
+powershell -ExecutionPolicy Bypass -File k8s\setup.ps1
+```
+
 วิธีติดตั้ง (build image, metrics-server) วิธีดู HPA scale สด (ใน Grafana ที่ http://localhost:3000 หรือ
 `kubectl`), self-healing, การรัน TC-01 ถึง TC-15 บน K8s และผลทดสอบอยู่ใน [`k8s/README.md`](k8s/README.md)
 

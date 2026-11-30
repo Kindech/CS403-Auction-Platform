@@ -124,6 +124,45 @@ kubectl -n auction exec postgres-0 -- psql -U auction -d auction -c "SELECT coun
 
 ## วิธีรัน
 
+### แบบคำสั่งเดียว: `k8s/setup.ps1`
+
+ทำขั้น 2–6 ด้านล่างให้ทั้งหมดในคำสั่งเดียว เหมาะกับเครื่องที่เพิ่งได้มา เช่นคอมที่มหาวิทยาลัย สคริปต์จะทำตามลำดับนี้:
+1. เช็คเครื่อง: RAM, virtualization, พื้นที่ disk และเครื่องมือที่ต้องใช้
+2. เปิด Docker Desktop ถ้ายังไม่เปิด แล้วรอจน Kubernetes พร้อม
+3. หยุด compose
+4. build image ที่ยังไม่มี
+5. ติดตั้ง metrics-server ถ้ายังไม่มี (patch แค่ครั้งเดียว)
+6. `kubectl apply -k k8s` แล้วรอจนทุก pod พร้อม
+7. smoke test: เปิดหน้าเว็บ แล้ว login ด้วย seller@example.com
+8. พิมพ์ URL และบัญชีทดสอบ
+
+รันซ้ำได้ ขั้นไหนเสร็จแล้วจะข้ามไป
+```powershell
+powershell -ExecutionPolicy Bypass -File k8s\setup.ps1
+```
+ตัวเลือกเพิ่มเติม:
+- `-Install` ติดตั้ง Docker Desktop, Git และ Node.js ผ่าน winget พร้อม WSL2 (ต้องเปิด PowerShell แบบ Run as administrator และรีบูตตามที่สคริปต์บอก)
+- `-ImagesTar E:\auction-images.tar` โหลด image จากไฟล์แทนการ build หรือ pull
+- `-Rebuild` build image ใหม่หลังแก้โค้ด แล้ว restart api-server, bid-worker และ frontend ให้ใช้ image ใหม่ (tag `:dev` เหมือนเดิม pod จึงไม่เปลี่ยนเอง)
+- `-Reset` ลบ namespace `auction` ทิ้งพร้อม**ข้อมูลทั้งหมด** แล้ว deploy ใหม่
+- `-NoOpen` ไม่ต้องเปิด browser ตอนจบ
+
+สคริปต์ทำ**แทนกันไม่ได้**ข้อเดียว คือการเปิด Kubernetes ใน Docker Desktop (ขั้น 1) ถ้ายังไม่ได้เปิด
+สคริปต์จะหยุดแล้วบอกว่าต้องกดตรงไหน
+
+ทำไฟล์ image ไว้ใส่ USB สำหรับเครื่องที่เน็ตช้า โดยรันบนเครื่องที่ setup เสร็จแล้ว (ไฟล์ประมาณ 2–3 GB):
+```powershell
+powershell -ExecutionPolicy Bypass -File k8s\save-images.ps1 -Out E:\auction-images.tar
+```
+
+**ทดสอบว่าสคริปต์ใช้ได้:**
+- รันคำสั่งแรกด้านบน บรรทัดสุดท้ายต้องเป็น `READY in N min`
+- ทุกขั้นต้องขึ้น `OK` สีเขียว ถ้าขึ้น `XX` สีแดง จะมีบรรทัด `Fix:` บอกวิธีแก้อยู่ใต้มัน
+- รันซ้ำอีกรอบ ต้องขึ้น `already built` และจบภายในไม่กี่นาที
+- ตรวจด้วย `kubectl -n auction get pods,hpa` ทุก pod ต้อง Running, kafka-init ต้อง Completed และ HPA ต้องขึ้นตัวเลข CPU ไม่ใช่ `<unknown>`
+
+### แบบทีละขั้น
+
 **1. เปิด Kubernetes:** Docker Desktop → Settings → Kubernetes → Enable Kubernetes (เลือก **kubeadm**)
 → Apply & restart แล้วรอจนขึ้น Kubernetes running
 
