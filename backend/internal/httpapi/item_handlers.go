@@ -11,7 +11,6 @@ import (
 
 	"auction/backend/internal/db"
 	"auction/backend/internal/models"
-	"auction/backend/internal/redisstate"
 )
 
 type createItemRequest struct {
@@ -129,7 +128,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		StartTime:     req.StartTime,
 		EndTime:       req.EndTime,
 	})
-	if s.writeItemWriteError(w, err, "failed to update item") {
+	if s.writeItemWriteError(w, err, "edited", "failed to update item") {
 		return
 	}
 	_ = db.LogAudit(r.Context(), s.pool, claims.UserID, "item.update", "item", id, req.Title, r.RemoteAddr)
@@ -143,41 +142,26 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// handleDeleteItem lets a seller delete their own upcoming or live item as
-// long as nobody has bid on it. With bids, deleting would erase other
-// people's bids; once ended, the auction's result stays on record either way.
+// handleDeleteItem lets a seller delete their own item while it is still
+// upcoming. Once the auction starts, people may be watching or bidding, and
+// once it ends its result stays on record, so live and ended items stay.
+// Nothing about an upcoming item is in Redis or Kafka yet, so deleting it
+// touches Postgres (and its photos) only.
 func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 	claims, _ := claimsFrom(r)
 	id := chi.URLParam(r, "id")
-
-	// A live item's accepted bids reach Postgres a moment after Redis (the
-	// worker writes in batches), so a leader in Redis counts as a bid too.
-	if st, ok, err := redisstate.Get(r.Context(), s.redis, id); err == nil && ok && st.BidderID != "" {
-		item, gerr := db.GetItem(r.Context(), s.pool, id)
-		if gerr == nil && item.SellerID == claims.UserID {
-			writeError(w, http.StatusConflict, "this item already has bids and can't be deleted")
-			return
-		}
-	}
-
-	status, images, err := db.DeleteItemWithoutBids(r.Context(), s.pool, id, claims.UserID)
-	if s.writeItemWriteError(w, err, "failed to delete item") {
+	images, err := db.DeleteUpcomingItem(r.Context(), s.pool, id, claims.UserID)
+	if s.writeItemWriteError(w, err, "deleted", "failed to delete item") {
 		return
 	}
-	if status == models.ItemLive {
-		// New bids are refused (auction_not_live) from now on. A bid being
-		// decided at this very moment can't be written either - its item is
-		// gone - and is recorded as dropped, the same as TC-14.
-		_ = redisstate.Delete(r.Context(), s.redis, id)
-	}
-	_ = db.LogAudit(r.Context(), s.pool, claims.UserID, "item.delete", "item", id, string(status), r.RemoteAddr)
+	_ = db.LogAudit(r.Context(), s.pool, claims.UserID, "item.delete", "item", id, "upcoming", r.RemoteAddr)
 	s.deleteUnusedImages(r, images)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// writeItemWriteError maps the db errors of an edit/delete to a response.
-// Returns true if it wrote one.
-func (s *Server) writeItemWriteError(w http.ResponseWriter, err error, fallback string) bool {
+// writeItemWriteError maps the db errors of an edit/delete to a response;
+// verb is "edited" or "deleted". Returns true if it wrote one.
+func (s *Server) writeItemWriteError(w http.ResponseWriter, err error, verb, fallback string) bool {
 	switch {
 	case err == nil:
 		return false
@@ -186,11 +170,7 @@ func (s *Server) writeItemWriteError(w http.ResponseWriter, err error, fallback 
 	case errors.Is(err, db.ErrNotOwner):
 		writeError(w, http.StatusForbidden, "you can only change your own items")
 	case errors.Is(err, db.ErrNotUpcoming):
-		writeError(w, http.StatusConflict, "the auction has already started, so this item can't be edited")
-	case errors.Is(err, db.ErrHasBids):
-		writeError(w, http.StatusConflict, "this item already has bids and can't be deleted")
-	case errors.Is(err, db.ErrEnded):
-		writeError(w, http.StatusConflict, "the auction has ended, so this item can't be deleted")
+		writeError(w, http.StatusConflict, "the auction has already started, so this item can't be "+verb)
 	default:
 		writeError(w, http.StatusInternalServerError, fallback)
 	}

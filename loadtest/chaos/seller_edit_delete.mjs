@@ -2,8 +2,8 @@
 // report's TC-01..TC-16). Rules under test:
 //   - PUT /api/items/{id}: only the seller, only while the item is upcoming,
 //     and the new start_time must still be in the future
-//   - DELETE /api/items/{id}: only the seller, only before the auction ends
-//     and only if nobody has bid on it; a deleted live item stops accepting bids
+//   - DELETE /api/items/{id}: only the seller, only while the item is upcoming;
+//     a live item (bids or not) and an ended one are refused and keep working
 //   - photos dropped by an edit or a delete are removed from the image store
 //   - both actions land in audit_log
 //
@@ -91,22 +91,19 @@ try {
 
   const accepted = await bidAndWait(onBid, 100);
   check(accepted.outcome === "accepted", `a bid on the second live item was accepted (${accepted.outcome})`);
-  // straight after the bid: it is in Redis, maybe not in Postgres yet
   const delBid = await call("DELETE", `/items/${withBid.id}`, null, seller.token);
   check(delBid.status === 409 && (await call("GET", `/items/${withBid.id}`)).status === 200,
-    `an item that has a bid can't be deleted and is still there (${delBid.status})`);
+    `a live item with a bid can't be deleted and is still there (${delBid.status})`);
 
-  const delOther = await call("DELETE", `/items/${live.id}`, null, other.token);
-  check(delOther.status === 403, `another user can't delete an item (${delOther.status})`);
   const delLive = await call("DELETE", `/items/${live.id}`, null, seller.token);
-  check(delLive.status === 204 && (await call("GET", `/items/${live.id}`)).status === 404,
-    `the seller deleted the live item that had no bids (${delLive.status}, then GET -> 404)`);
-  await sleep(300);
-  const late = await bidAndWait(onLive, 100);
-  check(late.outcome === "rejected" && late.reason === "auction_not_live",
-    `a bid on the deleted item is refused (${late.outcome}${late.reason ? `: ${late.reason}` : ""})`);
+  check(delLive.status === 409 && (await call("GET", `/items/${live.id}`)).status === 200,
+    `a live item without bids can't be deleted either (${delLive.status})`);
+  const after = await bidAndWait(onLive, 100);
+  check(after.outcome === "accepted", `the refused delete left its auction running: a bid is still accepted (${after.outcome})`);
 
   console.log("==> Deleting the upcoming item");
+  const delOther = await call("DELETE", `/items/${up.id}`, null, other.token);
+  check(delOther.status === 403 && (await call("GET", `/items/${up.id}`)).status === 200, `another user can't delete it (${delOther.status})`);
   const delUp = await call("DELETE", `/items/${up.id}`, null, seller.token);
   check(delUp.status === 204 && (await call("GET", `/items/${up.id}`)).status === 404, `the seller deleted the upcoming item (${delUp.status})`);
   let removedB, removedC;
@@ -120,23 +117,23 @@ try {
   await waitFor(async () => (endedStatus = (await call("GET", `/items/${short.id}`)).data.status) === "ended", 20000, "item to end").catch(() => {});
   const delEnded = await call("DELETE", `/items/${short.id}`, null, seller.token);
   check(endedStatus === "ended" && delEnded.status === 409 && (await call("GET", `/items/${short.id}`)).status === 200,
-    `an ended item can't be deleted even without bids (${endedStatus}, ${delEnded.status})`);
+    `an ended item can't be deleted (${endedStatus}, ${delEnded.status})`);
 
   const mine = (await call("GET", "/items/mine", null, seller.token)).data.map((i) => i.id);
-  check(!mine.includes(up.id) && !mine.includes(live.id) && mine.includes(withBid.id) && mine.includes(short.id), `"my items" lists only the items that weren't deleted (${mine.length})`);
+  check(!mine.includes(up.id) && mine.includes(live.id) && mine.includes(withBid.id) && mine.includes(short.id), `"my items" lists everything but the deleted upcoming item (${mine.length})`);
 
   await sleep(500); // audit_log inserts are fire-and-forget
   const audit = psql(`SELECT string_agg(action, ',' ORDER BY action) FROM audit_log WHERE user_id='${seller.id}' AND action IN ('item.update','item.delete')`);
-  check(audit === "item.delete,item.delete,item.update", `audit_log has the edit and both deletes (${audit})`);
+  check(audit === "item.delete,item.update", `audit_log has the edit and the one delete (${audit})`);
 } catch (e) {
   check(false, `test aborted: ${e.message}`);
 } finally {
   conns.forEach((v) => v.close());
   console.log("==> Cleaning up test data");
   await sleep(1500);
-  for (const id of itemIds) await cleanup({ itemId: id, expectedBids: id === itemIds[2] ? 1 : 0 }).catch((e) => console.log(`    cleanup failed: ${e.message}`));
+  for (const id of itemIds) await cleanup({ itemId: id, expectedBids: id === itemIds[1] || id === itemIds[2] ? 1 : 0 }).catch((e) => console.log(`    cleanup failed: ${e.message}`));
   await cleanup({ userIds }).catch((e) => console.log(`    cleanup failed: ${e.message}`));
 }
 
-console.log(allPassed() ? "PASS: sellers can edit upcoming items and delete items nobody has bid on" : "FAIL: seller edit/delete");
+console.log(allPassed() ? "PASS: sellers can edit and delete their items only while upcoming" : "FAIL: seller edit/delete");
 process.exit(allPassed() ? 0 : 1);

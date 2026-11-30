@@ -66,9 +66,7 @@ export function SellerTools() {
     } catch (err) {
       setListError(
         err instanceof ApiError && err.status === 409
-          ? err.message.includes("ended")
-            ? `ลบ "${item.title}" ไม่ได้ เพราะการประมูลปิดแล้ว`
-            : `ลบ "${item.title}" ไม่ได้ เพราะมีผู้เสนอราคาแล้ว`
+          ? `ลบ "${item.title}" ไม่ได้ เพราะการประมูลเริ่มแล้ว`
           : err instanceof ApiError
             ? err.message
             : "ลบสินค้าไม่สำเร็จ",
@@ -135,7 +133,7 @@ export function SellerTools() {
             {editingId ? "แก้ไขสินค้า" : "ลงรายการสินค้าใหม่"}
           </h2>
           {editingId && (
-            <p className="text-xs text-ink-muted -mt-1">แก้ไขได้จนถึงเวลาเริ่มประมูลเท่านั้น</p>
+            <p className="text-xs text-ink-muted -mt-1">แก้ไขหรือลบได้จนถึงเวลาเริ่มประมูลเท่านั้น</p>
           )}
           <input
             className={inputCls}
@@ -244,7 +242,7 @@ export function SellerTools() {
                       แก้ไข
                     </button>
                   )}
-                  {item.status !== "ended" && (
+                  {item.status === "upcoming" && (
                     <button
                       type="button"
                       onClick={() => onDelete(item)}

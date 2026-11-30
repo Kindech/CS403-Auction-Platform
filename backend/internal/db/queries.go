@@ -194,12 +194,9 @@ func GetItem(ctx context.Context, pool *pgxpool.Pool, id string) (models.Item, e
 var (
 	// ErrNotOwner: the item exists but belongs to another seller.
 	ErrNotOwner = errors.New("not the item's seller")
-	// ErrNotUpcoming: the item has started (or ends) - it can't be edited any more.
+	// ErrNotUpcoming: the auction has started (or ended) - the item can't be
+	// edited or deleted any more.
 	ErrNotUpcoming = errors.New("item is no longer upcoming")
-	// ErrHasBids: someone has bid on the item, so deleting it would erase their bids.
-	ErrHasBids = errors.New("item has bids")
-	// ErrEnded: the auction is over; its result stays on record, bids or not.
-	ErrEnded = errors.New("item has ended")
 )
 
 // classifyItemMiss explains why a conditional write on an item matched no row.
@@ -253,46 +250,32 @@ func UpdateUpcomingItem(ctx context.Context, pool *pgxpool.Pool, it models.Item)
 	return oldImages, tx.Commit(ctx)
 }
 
-// DeleteItemWithoutBids deletes a seller's own item if it hasn't ended and
-// nobody has bid on it.
-// FOR UPDATE holds the row while checking for bids: a bids insert needs a
-// KEY SHARE lock on its item (the foreign key), so bid-worker can't record a
-// bid in between - it waits, then fails on the missing item and records
-// the bid as dropped (the TC-14 path). Returns the item's status and photos.
-func DeleteItemWithoutBids(ctx context.Context, pool *pgxpool.Pool, id, sellerID string) (status models.ItemStatus, images []string, err error) {
+// DeleteUpcomingItem deletes a seller's own item, but only while it is still
+// upcoming - the same condition as UpdateUpcomingItem, checked in the DELETE
+// itself so it can't race bid-worker's activation. An item that has started
+// may have bidders watching or bidding, and an ended one is a record of the
+// result, so both stay. Bids only exist once an item is live, so an upcoming
+// item never has any. Returns the deleted item's photos, for cleanup.
+func DeleteUpcomingItem(ctx context.Context, pool *pgxpool.Pool, id, sellerID string) (images []string, err error) {
 	if !models.IsUUID(id) {
-		return "", nil, ErrNotFound
+		return nil, ErrNotFound
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var owner string
-	err = tx.QueryRow(ctx, `SELECT seller_id, status, image_urls FROM items WHERE id = $1 FOR UPDATE`, id).Scan(&owner, &status, &images)
+	err = tx.QueryRow(ctx, `
+		DELETE FROM items
+		WHERE id = $1 AND seller_id = $2 AND status = 'upcoming' AND start_time > now()
+		RETURNING image_urls`, id, sellerID).Scan(&images)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil, ErrNotFound
+		return nil, classifyItemMiss(ctx, tx, id, sellerID)
 	}
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	if owner != sellerID {
-		return "", nil, ErrNotOwner
-	}
-	if status == models.ItemEnded {
-		return "", nil, ErrEnded
-	}
-	var hasBids bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bids WHERE item_id = $1)`, id).Scan(&hasBids); err != nil {
-		return "", nil, err
-	}
-	if hasBids {
-		return "", nil, ErrHasBids
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM items WHERE id = $1`, id); err != nil {
-		return "", nil, err
-	}
-	return status, images, tx.Commit(ctx)
+	return images, tx.Commit(ctx)
 }
 
 // ImagesInUse returns which of urls some item still shows (a URL can be
