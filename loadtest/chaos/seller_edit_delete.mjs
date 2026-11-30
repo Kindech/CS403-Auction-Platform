@@ -2,8 +2,8 @@
 // report's TC-01..TC-16). Rules under test:
 //   - PUT /api/items/{id}: only the seller, only while the item is upcoming,
 //     and the new start_time must still be in the future
-//   - DELETE /api/items/{id}: only the seller, only if nobody has bid on it
-//     (any status); a deleted live item stops accepting bids
+//   - DELETE /api/items/{id}: only the seller, only before the auction ends
+//     and only if nobody has bid on it; a deleted live item stops accepting bids
 //   - photos dropped by an edit or a delete are removed from the image store
 //   - both actions land in audit_log
 //
@@ -113,8 +113,17 @@ try {
   await waitFor(async () => (removedB = await imageStatus(imgB)) !== 200 && (removedC = await imageStatus(imgC)) !== 200, 5000, "photos removed").catch(() => {});
   check(removedB !== 200 && removedC !== 200, `its photos are gone from the store (${removedB}, ${removedC})`);
 
+  console.log("==> Deleting an ended item that nobody bid on");
+  const short = await createLiveItem(BASE, seller.token, "SED Ended Item", { minutes: 0.05 });
+  itemIds.push(short.id);
+  let endedStatus;
+  await waitFor(async () => (endedStatus = (await call("GET", `/items/${short.id}`)).data.status) === "ended", 20000, "item to end").catch(() => {});
+  const delEnded = await call("DELETE", `/items/${short.id}`, null, seller.token);
+  check(endedStatus === "ended" && delEnded.status === 409 && (await call("GET", `/items/${short.id}`)).status === 200,
+    `an ended item can't be deleted even without bids (${endedStatus}, ${delEnded.status})`);
+
   const mine = (await call("GET", "/items/mine", null, seller.token)).data.map((i) => i.id);
-  check(!mine.includes(up.id) && !mine.includes(live.id) && mine.includes(withBid.id), `"my items" lists only the item that wasn't deleted (${mine.length})`);
+  check(!mine.includes(up.id) && !mine.includes(live.id) && mine.includes(withBid.id) && mine.includes(short.id), `"my items" lists only the items that weren't deleted (${mine.length})`);
 
   await sleep(500); // audit_log inserts are fire-and-forget
   const audit = psql(`SELECT string_agg(action, ',' ORDER BY action) FROM audit_log WHERE user_id='${seller.id}' AND action IN ('item.update','item.delete')`);

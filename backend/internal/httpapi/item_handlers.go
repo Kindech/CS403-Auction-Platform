@@ -143,9 +143,9 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// handleDeleteItem lets a seller delete their own item as long as nobody has
-// bid on it - in any status. With bids, deleting would erase other people's
-// bids and a winner's result, so it is refused.
+// handleDeleteItem lets a seller delete their own upcoming or live item as
+// long as nobody has bid on it. With bids, deleting would erase other
+// people's bids; once ended, the auction's result stays on record either way.
 func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 	claims, _ := claimsFrom(r)
 	id := chi.URLParam(r, "id")
@@ -189,6 +189,8 @@ func (s *Server) writeItemWriteError(w http.ResponseWriter, err error, fallback 
 		writeError(w, http.StatusConflict, "the auction has already started, so this item can't be edited")
 	case errors.Is(err, db.ErrHasBids):
 		writeError(w, http.StatusConflict, "this item already has bids and can't be deleted")
+	case errors.Is(err, db.ErrEnded):
+		writeError(w, http.StatusConflict, "the auction has ended, so this item can't be deleted")
 	default:
 		writeError(w, http.StatusInternalServerError, fallback)
 	}

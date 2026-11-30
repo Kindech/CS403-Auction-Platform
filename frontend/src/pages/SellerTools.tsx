@@ -66,7 +66,9 @@ export function SellerTools() {
     } catch (err) {
       setListError(
         err instanceof ApiError && err.status === 409
-          ? `ลบ "${item.title}" ไม่ได้ เพราะมีผู้เสนอราคาแล้ว`
+          ? err.message.includes("ended")
+            ? `ลบ "${item.title}" ไม่ได้ เพราะการประมูลปิดแล้ว`
+            : `ลบ "${item.title}" ไม่ได้ เพราะมีผู้เสนอราคาแล้ว`
           : err instanceof ApiError
             ? err.message
             : "ลบสินค้าไม่สำเร็จ",
@@ -242,7 +244,7 @@ export function SellerTools() {
                       แก้ไข
                     </button>
                   )}
-                  {!(item.status === "ended" && item.winner_id) && (
+                  {item.status !== "ended" && (
                     <button
                       type="button"
                       onClick={() => onDelete(item)}

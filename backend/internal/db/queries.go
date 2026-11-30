@@ -198,6 +198,8 @@ var (
 	ErrNotUpcoming = errors.New("item is no longer upcoming")
 	// ErrHasBids: someone has bid on the item, so deleting it would erase their bids.
 	ErrHasBids = errors.New("item has bids")
+	// ErrEnded: the auction is over; its result stays on record, bids or not.
+	ErrEnded = errors.New("item has ended")
 )
 
 // classifyItemMiss explains why a conditional write on an item matched no row.
@@ -251,7 +253,8 @@ func UpdateUpcomingItem(ctx context.Context, pool *pgxpool.Pool, it models.Item)
 	return oldImages, tx.Commit(ctx)
 }
 
-// DeleteItemWithoutBids deletes a seller's own item if nobody has bid on it.
+// DeleteItemWithoutBids deletes a seller's own item if it hasn't ended and
+// nobody has bid on it.
 // FOR UPDATE holds the row while checking for bids: a bids insert needs a
 // KEY SHARE lock on its item (the foreign key), so bid-worker can't record a
 // bid in between - it waits, then fails on the missing item and records
@@ -275,6 +278,9 @@ func DeleteItemWithoutBids(ctx context.Context, pool *pgxpool.Pool, id, sellerID
 	}
 	if owner != sellerID {
 		return "", nil, ErrNotOwner
+	}
+	if status == models.ItemEnded {
+		return "", nil, ErrEnded
 	}
 	var hasBids bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bids WHERE item_id = $1)`, id).Scan(&hasBids); err != nil {
