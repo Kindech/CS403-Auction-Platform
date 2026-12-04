@@ -58,6 +58,13 @@ func main() {
 	w := worker.New(cfg, pool, rdb, consumer, producer, notifier)
 	log.Printf("bid-worker started (group=%s topic=%s anti-snipe=%s/+%s events=redis:%s)",
 		cfg.KafkaGroupID, cfg.KafkaTopic, cfg.AntiSnipeWindow, cfg.AntiSnipeExtension, eventbus.Channel)
-	w.Run(ctx)
+	if err := w.Run(ctx); err != nil {
+		// Exit non-zero so Kubernetes (or compose's restart: unless-stopped)
+		// starts a fresh worker, which joins the consumer group anew. Fatalf
+		// skips the defers, so close the Kafka clients first.
+		consumer.Close()
+		producer.Close()
+		log.Fatalf("bid-worker: %v", err)
+	}
 	log.Println("bid-worker shut down")
 }

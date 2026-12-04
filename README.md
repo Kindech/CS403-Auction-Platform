@@ -543,6 +543,41 @@ docker kill -s KILL (docker ps -q --filter "name=k8s_kafka_kafka-0_auction_")
 รันคำสั่งแรกซ้ำ: partition ที่ kafka-0 (broker 1) เคยนำจะย้ายไป broker อื่น `Isr` เหลือ 2 ตัว
 และกลับเป็น 3 ตัวเมื่อ kafka-0 restart เสร็จ ระหว่างนั้นบิดในหน้าเว็บยังผ่าน
 
+## bid-worker ตรวจตัวเองว่ายังได้ข้อความจาก Kafka (probe)
+
+**ปัญหาที่เจอตอน demo บนเครื่องที่ติดตั้งใหม่:** บิดแล้วราคาไม่ขยับ ไม่มี error ไม่มีประวัติ และป้าย
+"กำลังประมูล" ค้างแม้หมดเวลา อาการตรงกับ bid-worker เข้า consumer group ได้แต่ไม่ได้ partition เลย บิดและ
+ข้อความปิดประมูล (close marker) จึงค้างอยู่ใน Kafka แต่ไม่มีอะไรล่ม livenessProbe (`/healthz`) ก็ตอบ 200
+เพราะ HTTP server รันแยกจาก consumer Kubernetes จึงไม่ restart ให้
+
+**วิธีแก้ (`backend/internal/worker/probe.go`):** ทุก `PROBE_INTERVAL` (5 วินาที) worker เขียนข้อความ
+`kind=probe` (key `__bid_worker_probe__`) เข้า `bid-requests` ของตัวเอง แล้วอ่านกลับมาเหมือนข้อความอื่น
+(ข้ามไปไม่ตัดสินอะไร แค่ commit offset) ถ้า Kafka รับ probe แล้ว แต่ consumer รอข้อความถัดไปมาตั้งแต่ก่อน
+probe นั้นนานเกิน `STUCK_AFTER` (30 วินาที) และ Kafka ยังรับ probe ใหม่ได้อีก แปลว่า consumer ค้าง worker
+จะ exit (code 1) ให้ Kubernetes / `restart: unless-stopped` เปิดใหม่และเข้า group ใหม่
+
+ทำไมไม่ใช้แค่ "ไม่ได้ข้อความนาน X วินาที": ตอนไม่มีคนบิดก็เงียบเหมือนกัน probe ทำให้รู้แน่ว่า**มี**ข้อความรออยู่
+กรณีที่ตั้งใจไม่นับว่าค้าง:
+
+| เหตุการณ์ | ทำไมไม่ restart |
+|---|---|
+| Kafka ล่ม (TC-10, TC-16) | เขียน probe ไม่ได้ จึงไม่มี probe ค้าง |
+| Postgres / Redis ล่ม (TC-11, TC-12) | consumer ถือข้อความอยู่ ไม่ได้รอ Kafka |
+| โหลดหนัก (TC-03) | ข้อความเข้าตลอด การรอไม่เคยถึง 30 วินาที |
+
+ปิดได้ด้วย `PROBE_INTERVAL=0`
+
+**ทดสอบเอง:**
+```bash
+cd backend && go test ./internal/worker -run TestProbeWatch -v
+```
+ดูว่า probe วิ่งจริงบน K8s: รันซ้ำห่างกัน ~10 วินาที `CURRENT-OFFSET` ของ partition 4 ต้องเพิ่มขึ้น และ `LAG` เป็น 0
+```bash
+kubectl -n auction exec kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bid-worker
+```
+แล้วรัน TC-03, TC-06, TC-10 ถึง TC-16 ต้อง PASS และ restart count ของ bid-worker ต้องไม่เพิ่มเอง
+(`kubectl -n auction get pods -l app=bid-worker`) ยกเว้น TC-06 ที่ฆ่า worker เอง
+
 ## พัฒนา Backend
 
 ```bash

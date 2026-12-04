@@ -34,6 +34,8 @@ type Worker struct {
 	// closeRequested is when each item's close marker was last published.
 	// Only touched by Run's goroutine.
 	closeRequested map[string]time.Time
+	// probe tracks whether the Kafka consumer still receives anything.
+	probe probeWatch
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, rdb *redis.Client, consumer *kafkabus.Consumer, producer *kafkabus.Producer, notifier *Notifier) *Worker {
@@ -66,7 +68,16 @@ const writeQueueBatches = 1024
 // Postgres is kept off this loop: batches go to writeLoop and lifecycle
 // reads to lifecycleLoop, so a slow or down database delays the audit
 // trail, never bid adjudication.
-func (w *Worker) Run(ctx context.Context) {
+//
+// Run returns ErrConsumerStuck if the probe check finds the Kafka consumer
+// stuck (see probe.go), and nil when ctx is cancelled.
+func (w *Worker) Run(parent context.Context) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	stuck := false
+	stuckCh := make(chan struct{})
+	go w.probeLoop(ctx, func() { close(stuckCh) })
+
 	msgCh := make(chan fetchResult, 64)
 	go w.fetchLoop(ctx, msgCh)
 
@@ -99,15 +110,25 @@ func (w *Worker) Run(ctx context.Context) {
 
 	for {
 		select {
+		case <-stuckCh:
+			stuck = true
+			stuckCh = nil
+			cancel() // shut down like a SIGTERM: queued rows are still written
+
 		case <-ctx.Done():
 			enqueue()
 			close(writeCh)
 			<-writerDone
-			return
+			if stuck {
+				return ErrConsumerStuck
+			}
+			return nil
 
 		case res := <-msgCh:
 			if res.err != nil {
 				log.Printf("worker: skipping undecodable message at %s/%d@%d: %v", res.msg.Topic, res.msg.Partition, res.msg.Offset, res.err)
+				buffer = append(buffer, pendingInsert{msg: res.msg, skip: true})
+			} else if res.req.Kind == models.KindProbe {
 				buffer = append(buffer, pendingInsert{msg: res.msg, skip: true})
 			} else if res.req.Kind == models.KindItemClose {
 				w.handleClose(ctx, res.req.ItemID)
@@ -142,9 +163,13 @@ const fetchBackoffMax = time.Second
 func (w *Worker) fetchLoop(ctx context.Context, msgCh chan<- fetchResult) {
 	backoff := 200 * time.Millisecond
 	for {
+		w.probe.fetchStarted(time.Now())
 		req, msg, err := w.consumer.ReadBid(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if msg.Topic != "" {
+			w.probe.fetched(time.Now())
 		}
 		if err != nil && msg.Topic == "" { // nothing fetched: broker-side error
 			log.Printf("worker: kafka fetch error (retrying in %s): %v", backoff, err)

@@ -66,9 +66,13 @@ type Bid struct {
 // every bid queued ahead of it on the item's partition.
 const KindItemClose = "item_close"
 
+// KindProbe marks bid-worker's own liveness probe (see worker/probe.go). It
+// carries no bid and is skipped when read back.
+const KindProbe = "probe"
+
 // BidRequest is the raw message an api-server produces onto Kafka.
 type BidRequest struct {
-	Kind string `json:"kind,omitempty"` // empty for a bid, or KindItemClose
+	Kind string `json:"kind,omitempty"` // empty for a bid, KindItemClose or KindProbe
 
 	// RequestID uniquely identifies this bid across Kafka re-deliveries, so
 	// replaying it can never write a second bids row.

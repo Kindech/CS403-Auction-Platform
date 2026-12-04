@@ -34,7 +34,10 @@ type Config struct {
 	BatchSize          int
 	BatchInterval      time.Duration
 	TickInterval       time.Duration
-	MetricsAddr        string // bid-worker's standalone /metrics server (api-server exposes it on HTTPAddr instead)
+	// ProbeInterval/StuckAfter: bid-worker's stuck-consumer check (worker/probe.go). ProbeInterval 0 turns it off.
+	ProbeInterval time.Duration
+	StuckAfter    time.Duration
+	MetricsAddr       string // bid-worker's standalone /metrics server (api-server exposes it on HTTPAddr instead)
 }
 
 // DefaultJWTSecret is for local development; api-server warns when it's in use.
@@ -103,6 +106,8 @@ func Load() Config {
 		BatchSize:          getEnvInt("BATCH_SIZE", 50),
 		BatchInterval:      getEnvDuration("BATCH_INTERVAL", 500*time.Millisecond),
 		TickInterval:       getEnvDuration("TICK_INTERVAL", 1*time.Second),
+		ProbeInterval:      getEnvDuration("PROBE_INTERVAL", 5*time.Second),
+		StuckAfter:         getEnvDuration("STUCK_AFTER", 30*time.Second),
 		MetricsAddr:        getEnv("METRICS_ADDR", ":9101"),
 	}
 }

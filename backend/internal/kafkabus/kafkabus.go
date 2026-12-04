@@ -63,6 +63,17 @@ func (p *Producer) PublishItemClose(ctx context.Context, itemID string) error {
 	return p.writer.WriteMessages(ctx, kafka.Message{Key: []byte(itemID), Value: payload, Time: now})
 }
 
+// PublishProbe writes bid-worker's liveness probe (see worker/probe.go). Its
+// fixed key keeps every probe on one partition.
+func (p *Producer) PublishProbe(ctx context.Context) error {
+	now := time.Now()
+	payload, err := json.Marshal(models.BidRequest{Kind: models.KindProbe, Timestamp: now})
+	if err != nil {
+		return err
+	}
+	return p.writer.WriteMessages(ctx, kafka.Message{Key: []byte("__bid_worker_probe__"), Value: payload, Time: now})
+}
+
 // EnsureBidExpiry makes the broker refuse any bid that reaches it more than
 // maxAge after it was placed (record timestamp = BidRequest.Timestamp), via
 // the topic's message.timestamp.before.max.ms. kafka-go's Writer keeps
