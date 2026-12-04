@@ -208,6 +208,30 @@ if ($initLog -match "grew bid-requests") {
 $parts = (kubectl -n $ns exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic bid-requests 2>$null | Select-String "PartitionCount:\s*(\d+)").Matches.Groups[1].Value
 if ($parts -ne "6") { Fail "bid-requests has '$parts' partitions, expected 6" "kubectl -n $ns logs job/kafka-init" }
 Ok "topic bid-requests has 6 partitions"
+# bid-worker must actually own all 6 partitions. On a fresh, slower machine its
+# consumer has been seen joining the group but never getting them: bids then
+# vanish without an error and items never close. It restarts itself after
+# ~30s (worker/probe.go), but checking here means the demo starts healthy.
+function Get-OwnedPartitions {
+    $out = kubectl -n $ns exec kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bid-worker 2>$null
+    @($out | Where-Object { $_ -match "\sbid-requests\s" } | Where-Object { ($_ -split "\s+")[6] -notin @("-", "") }).Count
+}
+function Wait-WorkerOwnsPartitions([int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    do {
+        $owned = Get-OwnedPartitions
+        if ($owned -eq 6) { return $true }
+        Start-Sleep 3
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+if (-not (Wait-WorkerOwnsPartitions 60)) {
+    Warn "bid-worker owns $(Get-OwnedPartitions) of 6 partitions - restarting it"
+    kubectl -n $ns rollout restart deployment/bid-worker | Out-Null
+    kubectl -n $ns rollout status deployment/bid-worker --timeout=300s | Out-Null
+    if (-not (Wait-WorkerOwnsPartitions 90)) { Fail "bid-worker still does not own all 6 bid-requests partitions" "kubectl -n $ns logs deploy/bid-worker --tail=50" }
+}
+Ok "bid-worker reads all 6 partitions"
 
 # ---------------------------------------------------------------- 8. smoke test
 Step 8 "Smoke test"

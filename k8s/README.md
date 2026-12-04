@@ -132,7 +132,8 @@ kubectl -n auction exec postgres-0 -- psql -U auction -d auction -c "SELECT coun
 3. หยุด compose
 4. build image ที่ยังไม่มี
 5. ติดตั้ง metrics-server ถ้ายังไม่มี (patch แค่ครั้งเดียว)
-6. `kubectl apply -k k8s` แล้วรอจนทุก pod พร้อม
+6. `kubectl apply -k k8s` แล้วรอจนทุก pod พร้อม ตรวจว่า topic `bid-requests` มี 6 partition และ bid-worker
+   ได้รับครบทั้ง 6 (ถ้าไม่ครบใน 60 วินาที จะ restart bid-worker ให้หนึ่งรอบ แล้วรออีก 90 วินาที)
 7. smoke test: เปิดหน้าเว็บ แล้ว login ด้วย seller@example.com
 8. พิมพ์ URL และบัญชีทดสอบ
 
@@ -255,6 +256,21 @@ kubectl -n auction exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-se
 ```
 ถ้า log ของ Job (`kubectl -n auction logs job/kafka-init`) มีบรรทัด `grew bid-requests from 1 to 6` ให้
 restart api-server กับ bid-worker ตามคำสั่งด้านบน จากนั้นรัน TC-16 ใหม่ ต้องขึ้น `(3,3,3,3,3,3)` และ `PASS: TC-16`
+
+**ถ้าบิดแล้วราคาไม่ขยับ ไม่มี error และป้าย "กำลังประมูล" ค้างหลังหมดเวลา:** bid-worker อาจอยู่ใน consumer group
+แต่ไม่ได้ partition เลย (เจอตอน demo บนเครื่องที่ติดตั้งใหม่) ตอนนี้มี 2 ชั้นกันไว้:
+- `setup.ps1` ไม่ขึ้น READY จนกว่า bid-worker จะได้ครบ 6 partition บรรทัดที่ต้องเห็นคือ `OK  bid-worker reads all 6 partitions`
+- bid-worker ตรวจตัวเองด้วย probe ทุก 5 วินาที ถ้าค้างเกิน 30 วินาทีจะ exit ให้ Kubernetes เปิดใหม่ (รายละเอียดใน
+  [README หลัก](../README.md#bid-worker-ตรวจตัวเองว่ายังได้ข้อความจาก-kafka-probe))
+
+ตรวจเองด้วยคำสั่งนี้ ทุกแถวของ `bid-requests` (partition 0–5) ต้องมี `CONSUMER-ID` ไม่ใช่ `-`
+```bash
+kubectl -n auction exec kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bid-worker
+```
+ถ้ามีแถวที่เป็น `-` ให้ restart bid-worker:
+```bash
+kubectl -n auction rollout restart deploy/bid-worker
+```
 
 **ลบทั้งหมด** (รวมข้อมูลใน PVC):
 ```bash
